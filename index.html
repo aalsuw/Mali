@@ -386,7 +386,11 @@ const DEFAULT_FUNDS = [
 ];
 function defaultFunds() { return DEFAULT_FUNDS.map(([key, name, icon, kind]) => ({ id: 'f_' + key, key, name, icon, kind, monthly: 0, target: 0, deadline: '', accountId: '', history: [] })); }
 const FUND_KINDS = { short: 'ادخار قصير المدى' };
-const ACC_TYPES = { bank: ['حساب جاري', '🏦'], savings: ['حساب ادخار', '🐖'], invest: ['حساب / محفظة استثمار', '📈'], cash: ['نقد (كاش)', '💵'], wallet: ['محفظة رقمية', '📲'], credit: ['بطاقة ائتمانية', '💳'] };
+/* دور الحساب: وين ينحسب رصيده في "أموالي" (مستقل عن نوعه) */
+const ROLES = { spend: 'مصاريف', save: 'ادخار', invest: 'استثمار' };
+const roleOfType = t => t === 'savings' ? 'save' : t === 'invest' ? 'invest' : 'spend';
+const ACC_ICONS = ['🏦', '💰', '🪙', '💵', '💳', '📲', '📈', '✈️', '🧳', '🏠', '🚗', '🎓', '🕋', '🛟', '🎁', '👛', '💼', '🔒'];
+const ACC_TYPES = { bank: ['حساب جاري', '🏦'], savings: ['حساب ادخار', '💰'], invest: ['حساب / محفظة استثمار', '📈'], cash: ['نقد (كاش)', '💵'], wallet: ['محفظة رقمية', '📲'], credit: ['بطاقة ائتمانية', '💳'] };
 const defaultPlan = () => ({ invest: 0, investAcc: '', fixed: [{ id: 'p_wife', name: 'مصروف الزوجة', icon: '💐', amount: 0, categoryId: 'c_wife' }] });
 const LOAN_KINDS = { mortgage: ['تمويل عقاري', '🏠'], personal: ['تمويل شخصي', '🏦'], car: ['تمويل سيارة', '🚗'], card: ['تقسيط / اشتري الحين وادفع بعدين', '🧾'], person: ['دين شخصي', '🤝'], other: ['أخرى', '📄'] };
 const INV_TYPES = { stocks: ['أسهم', '📈'], funds: ['صناديق استثمار', '🧺'], sukuk: ['صكوك وودائع', '📜'], gold: ['ذهب ومعادن', '🥇'], realestate: ['عقار استثماري', '🏢'], crypto: ['عملات رقمية', '🪙'], business: ['مشروع / شراكة', '🤝'], other: ['أخرى', '💼'] };
@@ -552,6 +556,18 @@ function fundSpentAll() {
   return m;
 }
 const txnTouches = (t, id) => t.accountId === id || t.toAccountId === id || (t.splits || []).some(l => l.accountId === id);
+const accRole = a => (a && a.type !== 'credit' && ROLES[a.role]) ? a.role : roleOfType(a && a.type);
+const saveAccounts = () => S.accounts.filter(a => accRole(a) === 'save');
+const firstSaveAcc = () => (S.accounts.find(a => accRole(a) === 'save' && !a.archived) || {}).id || '';
+/* الصندوق الافتراضي للحساب (مثل حساب السفر ← صندوق السفر) */
+const accFund = id => { const a = accById(id); return a && a.fundId && fundById(a.fundId) ? a.fundId : ''; };
+/* الصناديق تقسيم لمجموع كل حسابات الادخار، فالتحويل بينها ما يأثر */
+function fundPool(spent) {
+  spent = spent || fundSpentAll(); const bal = balances();
+  const accs = saveAccounts(), saved = round2(accs.reduce((s, a) => s + (bal[a.id] || 0), 0));
+  const funds = round2(S.funds.reduce((s, f) => s + fundBalance(f, spent), 0));
+  return { accs, saved, funds, free: round2(saved - funds) };
+}
 function fundBalance(f, spent) {
   spent = spent || fundSpentAll();
   return round2((f.history || []).reduce((s, h) => s + h.amount, 0) - (spent[f.id] || 0));
@@ -563,8 +579,8 @@ const budgetTotal = () => S.groups.reduce((s, g) => s + groupBudget(g.id), 0);
 function myMoney() {
   const bal = balances(); let spendBal = 0, save = 0, invest = 0, cards = 0;
   for (const a of S.accounts) {
-    const v = bal[a.id] || 0;
-    if (a.type === 'savings') save += v; else if (a.type === 'invest') invest += v; else { spendBal += v; if (a.type === 'credit') cards += v; }
+    const v = bal[a.id] || 0, r = accRole(a);
+    if (r === 'save') save += v; else if (r === 'invest') invest += v; else { spendBal += v; if (a.type === 'credit') cards += v; }
   }
   invest += S.investments.reduce((s, i) => s + invValue(i), 0);
   const budget = budgetTotal();
@@ -697,7 +713,7 @@ function fundStatus(f, bal) {
   return { ok, days, rem, need: round2(rem / n), short: round2(f.target - projected) };
 }
 function syncRecurringFunds() {
-  const sav = (S.accounts.find(a => a.type === 'savings' && !a.archived) || {}).id || '';
+  const sav = firstSaveAcc();
   for (const r of S.recurring) {
     const nonMonthly = r.type === 'expense' && (r.freq === 'yearly' || r.freq === 'quarterly') && !r.paused;
     let f = S.funds.find(x => x.recurringId === r.id);
@@ -1079,7 +1095,7 @@ function cycNav(off, allowAll) {
   const label = off === 'all' ? 'كل الفترات' : cycleOf(today(), off).label;
   return `<div class="navcyc"><button class="btn ghost" data-act="cyc" data-d="-1">› السابق</button><b>${label}</b><button class="btn ghost" data-act="cyc" data-d="1" ${off === 0 && !allowAll ? 'disabled' : ''}>${off === 0 && allowAll ? 'الكل ‹' : 'التالي ‹'}</button></div>`;
 }
-const accIcon = a => (ACC_TYPES[a.type] || ['', '🏦'])[1];
+const accIcon = a => a.icon || (ACC_TYPES[a.type] || ['', '🏦'])[1];
 function emptyBox(icon, text, act, btn) {
   return `<div class="card empty"><span class="e">${icon}</span>${text}${act ? `<div style="margin-top:14px"><button class="btn pri" data-act="${act}">${btn}</button></div>` : ''}</div>`;
 }
@@ -1330,15 +1346,15 @@ const WEALTH = {
         ${Math.abs(x) < 1 ? '<div class="hint pos">✓ رصيد الجاري يساوي المتبقي من الميزانية</div>' : x > 0 ? `<div class="hint">في الجاري ${money(x)} زيادة عن الميزانية: غالباً أقساط أو مخصصات ما انسحبت للحين، أو فائض تقدر تحوله للادخار.</div>` : `<div class="hint warn">رصيد الجاري أقل من المتبقي بالميزانية بـ ${money(-x)}: يمكن فيه مصروف ما سجلته، أو صرفت من الجاري على شي خارج الميزانية.</div>`}`;
     }
     let h = `<div class="card"><div class="small muted">أموالي</div><div style="font-size:26px;font-weight:800">${money(mm.total)}</div><div class="stats" style="margin-top:12px"><div><small>${mm.budget ? 'ميزانية الشهر' : 'مصاريف'}</small><b class="${mm.spend < 0 ? 'neg' : ''}">${money(mm.spend, { short: true })}</b></div><div><small>ادخار</small><b>${money(mm.save, { short: true })}</b></div><div><small>استثمار</small><b>${money(mm.invest, { short: true })}</b></div></div>${rec}</div>`;
-    const groups = [['مصاريف', a => !['savings', 'invest'].includes(a.type)], ['ادخار', a => a.type === 'savings'], ['استثمار', a => a.type === 'invest']];
+    const groups = [['مصاريف', a => accRole(a) === 'spend'], ['ادخار', a => accRole(a) === 'save'], ['استثمار', a => accRole(a) === 'invest']];
     for (const [label, fn] of groups) {
       const list = accs.filter(fn); if (!list.length) continue;
       h += `<div class="sec-title">${label}</div><div class="card" style="padding:2px 16px"><ul class="list">`;
       for (const a of list) {
         const b = bal[a.id]; let extra = '';
         if (a.type === 'credit' && a.limit) { const used = Math.max(0, -b); extra = progressBar(pct(used, a.limit), pct(used, a.limit) > 70 ? 'warn' : '') + `<div class="tiny muted" style="margin-top:3px">مستخدم ${pct(used, a.limit)}% من الحد (${fmtNum(a.limit)})</div>`; }
-        const nf = S.funds.filter(f => f.accountId === a.id).length;
-        h += `<li class="item" data-act="go" data-v="account" data-id="${a.id}" style="display:block"><div class="row"><div class="ico">${accIcon(a)}</div><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${ACC_TYPES[a.type][0]}${a.last4 ? ' · ' + esc(a.last4) : ''}${nf ? ` · مقسم على ${nf} صناديق` : ''}</div></div><div class="amt">${money(b, { color: b < 0 })}</div></div>${extra}</li>`;
+        const df = fundById(accFund(a.id));
+        h += `<li class="item" data-act="go" data-v="account" data-id="${a.id}" style="display:block"><div class="row"><div class="ico">${accIcon(a)}</div><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${ACC_TYPES[a.type][0]}${a.last4 ? ' · ' + esc(a.last4) : ''}${df ? ` · ${df.icon} صندوق ${esc(df.name)}` : ''}</div></div><div class="amt">${money(b, { color: b < 0 })}</div></div>${extra}</li>`;
       }
       h += `</ul></div>`;
     }
@@ -1350,27 +1366,26 @@ const WEALTH = {
   funds() {
     const spent = fundSpentAll(), cy = cycleOf(today()), st = cycleStats(cy);
     const total = S.funds.reduce((s, f) => s + fundBalance(f, spent), 0);
-    const savAcc = S.accounts.filter(a => a.type === 'savings').reduce((s, a) => s + (balances()[a.id] || 0), 0);
-    const free = round2(savAcc - S.funds.filter(f => accById(f.accountId) && accById(f.accountId).type === 'savings').reduce((s, f) => s + fundBalance(f, spent), 0));
+    const pool = fundPool(spent), savAcc = pool.saved, free = pool.free;
     let h = `<div class="card"><div class="small muted">مجموع أرصدة الصناديق</div><div style="font-size:26px;font-weight:800" class="${total < 0 ? 'neg' : ''}">${money(total)}</div>
-      ${savAcc ? `<div class="hint">حسابات الادخار ${money(savAcc)} · غير مخصص ${money(free, { color: free < 0 })}</div>` : ''}
+      ${pool.accs.length ? `<div class="hint">${pool.accs.length > 1 ? `مجموع حسابات الادخار (${pool.accs.length})` : 'حساب الادخار'} ${money(savAcc)} · غير مخصص ${money(free, { color: free < 0 })}</div>${free < -1 ? '<div class="hint warn">الصناديق أكبر من رصيد حسابات الادخار: غالباً صرفت من صندوق من حساب مصاريف (الجاري أو البطاقة)، أو حوّلت من الادخار لحساب دوره مصاريف.</div>' : ''}${free > 1 ? `<button class="btn tonal block sm" style="margin-top:10px" data-act="allocFree">وزّع غير المخصص على الصناديق</button>` : ''}` : ''}
       <div class="btns" style="margin-top:12px"><button class="btn tonal" data-act="go" data-v="plan">${ic('split', 18)} الخطة والتوزيع</button><button class="btn" data-act="newFund">+ صندوق</button></div></div>`;
     const avg = avgCycles(3).expense;
     const em = S.funds.find(f => f.key === 'emergency');
     if (em && !em.target && avg) h += alertBox('info', '🛟', 'صندوق الطوارئ', `يُنصح عادةً بمبلغ يغطي 3 إلى 6 أشهر من مصاريفك (تقريباً ${money(avg * 3, { short: true })} – ${money(avg * 6, { short: true })}).`, `<button class="btn sm" data-act="fundMenu" data-id="${em.id}">حدد الهدف</button>`);
     const fundCard = f => {
-      const b = fundBalance(f, spent), used = st.byFund[f.id] || 0, acc = accById(f.accountId), fs = fundStatus(f, b);
+      const b = fundBalance(f, spent), used = st.byFund[f.id] || 0, fs = fundStatus(f, b);
       let target = '';
       if (f.target) {
         const p = pct(b, f.target);
         target = progressBar(p, p >= 100 ? 'pos' : fs && !fs.ok ? 'warn' : 'gold') + `<div class="row between tiny muted" style="margin-top:4px"><span>${p >= 100 ? '🎉 مكتمل' : `${p}% من ${fmtNum(f.target)}`}</span><span>${f.deadline ? fmtDate(f.deadline, true) : ''}${fs && !fs.done ? (fs.ok ? ' · <span class="pos">على المسار</span>' : ' · <span class="warn">متأخر</span>') : ''}</span></div>`;
       }
-      return `<div class="fund" data-act="fundMenu" data-id="${f.id}"><div class="row"><div class="ico">${esc(f.icon)}</div><div class="grow"><div class="t" style="font-weight:800">${esc(f.name)} ${f.auto ? '<span class="tag">التزام</span>' : ''}</div><div class="s small muted">${planMonthly(f, b) ? `+${fmtNum(planMonthly(f, b))} شهرياً` : 'بدون مبلغ شهري'}${used ? ` · صرفت ${fmtNum(used)} هالشهر` : ''}${acc ? ` · ${esc(acc.name)}` : ''}</div></div><b class="${b < 0 ? 'neg' : ''}" style="font-size:16px">${money(b)}</b></div>${target}</div>`;
+      return `<div class="fund" data-act="fundMenu" data-id="${f.id}"><div class="row"><div class="ico">${esc(f.icon)}</div><div class="grow"><div class="t" style="font-weight:800">${esc(f.name)} ${f.auto ? '<span class="tag">التزام</span>' : ''}</div><div class="s small muted">${planMonthly(f, b) ? `+${fmtNum(planMonthly(f, b))} شهرياً` : 'بدون مبلغ شهري'}${used ? ` · صرفت ${fmtNum(used)} هالشهر` : ''}</div></div><b class="${b < 0 ? 'neg' : ''}" style="font-size:16px">${money(b)}</b></div>${target}</div>`;
     };
     const manual = S.funds.filter(f => !f.auto), auto = S.funds.filter(f => f.auto);
     h += `<div class="sec-title">صناديق الادخار</div><div class="card" style="padding:2px 16px">${manual.map(fundCard).join('') || '<div class="empty small">ما فيه صناديق</div>'}</div>`;
     if (auto.length) h += `<div class="sec-title">الالتزامات غير الشهرية</div><div class="card" style="padding:2px 16px">${auto.map(fundCard).join('')}</div>`;
-    h += `<div class="hint" style="text-align:center">الصناديق تقسيم لفلوس حساب الادخار، والرصيد السالب يعني صرفت منها أكثر من اللي فيها</div>`;
+    h += `<div class="hint" style="text-align:center">الصناديق تقسيم لمجموع فلوس حسابات الادخار، فالتحويل بينها ما يغير شي. الرصيد السالب يعني صرفت منها أكثر من اللي فيها</div>`;
     return h;
   },
   invest() {
@@ -1411,14 +1426,15 @@ VIEWS.account = {
     const a = accById(c.id); if (!a) return '';
     const b = balances()[a.id];
     const list = S.txns.filter(t => txnTouches(t, a.id));
-    const funds = S.funds.filter(f => f.accountId === a.id);
     let fh = '';
-    if (funds.length) {
-      const spent = fundSpentAll(); const sum = funds.reduce((s, f) => s + fundBalance(f, spent), 0); const free = round2(b - sum);
-      fh = `<div class="card"><h3>تقسيم الرصيد على الصناديق</h3>${funds.map(f => { const fb = fundBalance(f, spent); return `<div class="kv" data-act="fundMenu" data-id="${f.id}" style="cursor:pointer"><span>${f.icon} ${esc(f.name)}</span><b class="${fb < 0 ? 'neg' : ''}">${money(fb)}</b></div>`; }).join('')}<div class="kv"><span>${free >= 0 ? 'غير مخصص' : '<span class="neg">الصناديق أكبر من رصيد الحساب</span>'}</span><b class="${free < 0 ? 'neg' : 'muted'}">${money(free)}</b></div>
-        ${free > 0 ? `<button class="btn tonal block" style="margin-top:10px" data-act="allocFree" data-id="${a.id}">وزّع المبلغ غير المخصص على الصناديق</button>` : ''}
-        ${free < 0 ? '<div class="hint">صرفت من الصناديق من حساب ثاني (الجاري أو البطاقة). حوّل المبلغ من هذا الحساب للحساب اللي دفعت منه عشان يتطابق.</div>' : ''}</div>`;
-    }
+    const df = fundById(accFund(a.id));
+    if (accRole(a) === 'save') {
+      const spent = fundSpentAll(), pool = fundPool(spent);
+      fh = `<div class="card"><h3>الصناديق</h3><div class="small muted" style="margin-bottom:6px">${pool.accs.length > 1 ? `هذا الحساب واحد من ${pool.accs.length} حسابات ادخار، والصناديق موزعة على مجموعها (${money(pool.saved)})، فالتحويل بينها ما يأثر عليها.` : 'الصناديق تقسيم لرصيد هذا الحساب.'}</div>
+        ${df ? `<div class="kv" data-act="fundMenu" data-id="${df.id}" style="cursor:pointer"><span>الصندوق المرتبط: ${df.icon} ${esc(df.name)}</span><b class="${fundBalance(df, spent) < 0 ? 'neg' : ''}">${money(fundBalance(df, spent))}</b></div><div class="hint">مصاريف هذا الحساب تنحسب على صندوق ${esc(df.name)} تلقائياً</div>` : ''}
+        <div class="kv"><span>مجموع الصناديق</span><b>${money(pool.funds)}</b></div><div class="kv"><span>${pool.free >= 0 ? 'غير مخصص' : '<span class="neg">الصناديق أكبر من رصيد حسابات الادخار</span>'}</span><b class="${pool.free < 0 ? 'neg' : 'muted'}">${money(pool.free)}</b></div>
+        <div class="btns" style="margin-top:10px"><button class="btn sm tonal" data-act="goFunds">عرض الصناديق</button>${pool.free > 1 ? '<button class="btn sm tonal" data-act="allocFree">وزّع غير المخصص</button>' : ''}</div></div>`;
+    } else if (df) fh = `<div class="card"><div class="kv" data-act="fundMenu" data-id="${df.id}" style="cursor:pointer"><span>الصندوق المرتبط: ${df.icon} ${esc(df.name)}</span><b>${money(fundBalance(df))}</b></div><div class="hint">مصاريف هذا الحساب تنحسب على الصندوق تلقائياً. الأفضل تخلي دور الحساب "ادخار" عشان رصيده يحسب مع الصناديق.</div></div>`;
     return `<div class="card"><div class="muted small">${a.type === 'credit' ? 'المديونية الحالية' : 'الرصيد الحالي'}</div><div style="font-size:28px;font-weight:800">${money(a.type === 'credit' ? -b : b)}</div>
       ${a.type === 'credit' && a.limit ? `<div class="hint">المتاح: ${money(a.limit + b)}</div>` : ''}
       <div class="btns" style="margin-top:12px"><button class="btn sm tonal" data-act="adjustBal" data-id="${a.id}">⚖️ مطابقة الرصيد</button><button class="btn sm tonal" data-act="importFile" data-acc="${a.id}">📄 استيراد كشف</button></div></div>
@@ -1773,6 +1789,7 @@ function openTxn(t, preset = {}) {
   if (!S.accounts.length) { toast('أضف حساب أولاً'); return A.newAccount({}); }
   D = t ? JSON.parse(JSON.stringify(t)) : { id: null, type: 'expense', amount: '', categoryId: '', fundId: '', accountId: defaultAcc(), toAccountId: '', date: today(), note: '', loanId: '', ...preset };
   if (D.fundId === undefined) D.fundId = '';
+  if (!t && D.type === 'expense' && !D.fundId && !(D.splits && D.splits.length)) D.fundId = accFund(D.accountId);
   D.splitMode = !!(D.splits && D.splits.length);
   const quick = preset._quick; delete D._quick;
   openSheet(t ? 'تعديل العملية' : quick ? 'إضافة سريعة' : 'عملية جديدة', txnFormHtml(), () => {
@@ -1782,8 +1799,10 @@ function openTxn(t, preset = {}) {
 function readTxnForm() {
   if (!$('#fAmt')) return;
   D.amount = val('fAmt'); D.note = val('fNote'); D.date = val('fDate') || today();
+  const prevAcc = D.accountId;
   D.accountId = val('fAcc'); D.toAccountId = val('fTo'); D.loanId = val('fLoan');
   if ($('#fFund')) D.fundId = val('fFund');
+  if (prevAcc !== D.accountId && D.type === 'expense' && !D.splitMode) { const pf = accFund(prevAcc); if (!D.fundId || D.fundId === pf) D.fundId = accFund(D.accountId); }
   if ($('#fCover')) { D.cover = checked('fCover'); D.coverFund = val('fCoverFund'); }
   if (D.splitMode) D.splits = $$('#shBody .split[data-i]').map(el => D.type === 'income'
     ? { amount: el.querySelector('[data-k=amt]').value, accountId: el.querySelector('[data-k=acc]').value }
@@ -1816,7 +1835,7 @@ function splitsHtml() {
 }
 function coverHtml() {
   const from = accById(D.accountId), to = accById(D.toAccountId);
-  const show = from && from.type === 'savings' && ((D.type === 'transfer' && to && to.type !== 'savings') || (D.type === 'expense' && !D.splitMode && !D.fundId));
+  const show = from && accRole(from) === 'save' && ((D.type === 'transfer' && to && accRole(to) !== 'save') || (D.type === 'expense' && !D.splitMode && !D.fundId));
   if (!show) return '';
   const funds = S.funds.filter(f => !f.auto);
   return `<div class="coverbox"><label class="check" style="padding:0"><input type="checkbox" id="fCover" data-change="txCover" ${D.cover ? 'checked' : ''}> سحبت هذا المبلغ من الادخار لأن الميزانية ما كفّت</label>
@@ -1869,8 +1888,8 @@ A.wtab = d => setCur({ tab: d.t });
 A.budAll = d => setCur({ all: cur.all === d.g ? undefined : d.g });
 A.newTxn = () => openTxn(null);
 A.editTxn = d => { const t = S.txns.find(x => x.id === d.id); if (t) openTxn(t); };
-A.txType = d => { readTxnForm(); D.type = d.t; D.categoryId = ''; D.fundId = ''; D.splitMode = false; delete D.splits; refreshTxnForm(); };
-A.pickCat = d => { readTxnForm(); D.categoryId = d.id; const c = catById(d.id); D.fundId = (c && c.fundId && fundById(c.fundId)) ? c.fundId : ''; refreshTxnForm(); };
+A.txType = d => { readTxnForm(); D.type = d.t; D.categoryId = ''; D.fundId = d.t === 'expense' ? accFund(D.accountId) : ''; D.splitMode = false; delete D.splits; refreshTxnForm(); };
+A.pickCat = d => { readTxnForm(); D.categoryId = d.id; const c = catById(d.id); D.fundId = (c && c.fundId && fundById(c.fundId)) ? c.fundId : (D.type === 'expense' ? accFund(D.accountId) : ''); refreshTxnForm(); };
 A.splitOn = () => { readTxnForm(); D.splitMode = true; D.cover = false; D.splits = D.type === 'income' ? [{ amount: D.amount, accountId: D.accountId }, { amount: '', accountId: (activeAccounts().find(a => a.id !== D.accountId) || {}).id }] : [{ amount: D.amount, categoryId: D.categoryId, fundId: D.fundId || '' }, { amount: '', categoryId: '', fundId: '' }]; refreshTxnForm(); };
 A.splitOff = () => { readTxnForm(); const first = (D.splits || [])[0] || {}; D.splitMode = false; if (D.type === 'income') D.accountId = first.accountId || D.accountId; else { D.categoryId = first.categoryId || ''; D.fundId = first.fundId || ''; } delete D.splits; refreshTxnForm(); };
 A.splitAdd = () => { readTxnForm(); const rest = round2(num(D.amount) - D.splits.reduce((s, l) => s + num(l.amount), 0)); D.splits.push(D.type === 'income' ? { amount: rest > 0 ? String(rest) : '', accountId: defaultAcc() } : { amount: rest > 0 ? String(rest) : '', categoryId: '', fundId: '' }); refreshTxnForm(); };
@@ -1887,7 +1906,7 @@ A.fillFromSms = () => {
   if (p.date) D.date = p.date;
   const a = accByLast4(p.last4); if (a) D.accountId = a.id;
   D.categoryId = guessCategory(p.merchant || '', D.type) || '';
-  const c = catById(D.categoryId); D.fundId = c && c.fundId && fundById(c.fundId) ? c.fundId : '';
+  const c = catById(D.categoryId); D.fundId = c && c.fundId && fundById(c.fundId) ? c.fundId : (D.type === 'expense' ? accFund(D.accountId) : '');
   D.splitMode = false; delete D.splits;
   D.source = 'sms';
   refreshTxnForm();
@@ -1963,6 +1982,9 @@ function accountForm(a) {
   const curBal = isNew ? '' : (credit ? -balances()[a.id] : balances()[a.id]);
   return `${fld('اسم الحساب', inp('aName', a.name, 'placeholder="مثال: الراجحي - الجاري"'))}
     ${fld('النوع', sel('aType', Object.entries(ACC_TYPES).map(([k, v]) => [k, v[1] + ' ' + v[0]]), a.type, 'data-change="accType"'))}
+    ${credit ? '' : fld('دور الحساب في "أموالي"', sel('aRole', Object.entries(ROLES).map(([k, v]) => [k, v]), accRole(a)), 'مثلاً حساب جاري تستخدمه للسفر بس: خله "ادخار" عشان رصيده يحسب مع الصناديق، والتحويل له ما ينقص من أموالي')}
+    ${fld('الصندوق المرتبط (اختياري)', sel('aFund', [['', '— بدون —'], ...S.funds.map(f => [f.id, f.icon + ' ' + f.name])], a.fundId || ''), 'أي مصروف من هذا الحساب ينحسب على هذا الصندوق تلقائياً (يدوي أو رسائل أو كشف)، وتقدر تغيره في العملية نفسها')}
+    <div class="field"><label>الأيقونة</label><input type="hidden" id="aIcon" value="${esc(a.icon || '')}"><div class="chips" id="aIcons">${['', ...ACC_ICONS].map(e => `<button class="chip ${(a.icon || '') === e ? 'on' : ''}" data-act="accIcon" data-e="${e}" style="font-size:18px;min-width:44px">${e || (ACC_TYPES[a.type] || ['', '🏦'])[1]}</button>`).join('')}</div><div class="hint">الأولى أيقونة النوع الافتراضية</div></div>
     ${isNew ? fld(credit ? 'المديونية الحالية على البطاقة' : 'الرصيد الحالي', numInp('aOpen', '')) : fld(credit ? 'المديونية الافتتاحية (قبل أول عملية مسجلة)' : 'الرصيد الافتتاحي (قبل أول عملية مسجلة)', numInp('aOpen', credit ? -a.opening : a.opening), `${credit ? 'المديونية' : 'الرصيد'} الحالي: ${fmtNum(curBal)}. لتصحيح الرصيد الحالي استخدم "مطابقة الرصيد" أفضل`)}
     ${credit ? fld('الحد الائتماني', numInp('aLimit', a.limit)) : ''}
     ${fld('آخر 4 أرقام من البطاقة/الحساب (اختياري)', inp('aLast4', a.last4, 'inputmode="numeric" placeholder="مثال: 1234 أو 1234,5678"'), 'يستخدم لمعرفة الحساب تلقائياً من رسائل البنك. تقدر تكتب أكثر من رقم بينها فاصلة')}
@@ -1970,18 +1992,19 @@ function accountForm(a) {
     ${isNew ? '' : `<label class="check"><input type="checkbox" id="aArch" ${a.archived ? 'checked' : ''}> أرشفة الحساب (إخفاؤه من القوائم)</label>`}
     <div class="btns" style="margin-top:8px"><button class="btn pri" data-act="saveAccount" data-id="${a.id || ''}">حفظ</button>${isNew ? '' : `<button class="btn danger" data-act="delAccount" data-id="${a.id}">حذف</button>`}</div>`;
 }
+A.accIcon = d => { $('#aIcon').value = d.e || ''; $$('#aIcons .chip').forEach(b => b.classList.toggle('on', (b.dataset.e || '') === (d.e || ''))); };
 A.newAccount = d => openSheet('حساب جديد', accountForm(d && d.type ? { type: d.type, name: '', opening: 0, limit: 0, last4: '' } : null));
 A.editAccount = d => openSheet('تعديل الحساب', accountForm(accById(d.id)));
 A.saveAccount = d => {
   const name = val('aName').trim(); if (!name) return toast('اكتب اسم الحساب', 'err');
   const type = val('aType'), credit = type === 'credit';
   let open = round2(num(val('aOpen'))); if (credit) open = -Math.abs(open);
-  const data = { name, type, opening: open, limit: credit ? num(val('aLimit')) : 0, last4: normDigits(val('aLast4')).replace(/[^\d,]/g, ''), noZakat: checked('aNoZ') };
+  const data = { name, type, opening: open, limit: credit ? num(val('aLimit')) : 0, last4: normDigits(val('aLast4')).replace(/[^\d,]/g, ''), noZakat: checked('aNoZ'), role: credit ? 'spend' : (val('aRole') || roleOfType(type)), fundId: val('aFund'), icon: val('aIcon') };
   if (d.id) { const a = accById(d.id); Object.assign(a, data, { archived: checked('aArch') }); }
   else {
     const id = uid(); S.accounts.push({ id, ...data });
-    if (type === 'savings') S.funds.forEach(f => { if (!f.accountId) f.accountId = id; });
-    if (type === 'invest' && !S.plan.investAcc) S.plan.investAcc = id;
+    if (data.role === 'save') S.funds.forEach(f => { if (!f.accountId) f.accountId = id; });
+    if (data.role === 'invest' && !S.plan.investAcc) S.plan.investAcc = id;
   }
   snapshot(); save(); closeSheet(); render(); toast('تم حفظ الحساب ✓');
 };
@@ -2185,16 +2208,16 @@ A.delRec = d => ask('حذف هذا الالتزام؟ لو له صندوق تل�
 
 /* ---------- الصناديق ---------- */
 function fundForm(f) {
-  const isNew = !f; f = f || { name: '', icon: '🏺', kind: 'short', monthly: '', target: '', deadline: '', accountId: (S.accounts.find(a => a.type === 'savings') || {}).id || '' };
+  const isNew = !f; f = f || { name: '', icon: '🏺', kind: 'short', monthly: '', target: '', deadline: '', accountId: firstSaveAcc() };
   if (f.auto) return `<div class="alert info"><span class="aic">🔁</span><div>هذا الصندوق مرتبط بالتزام "${esc(f.name)}". المبلغ والموعد يتعدلون من الالتزامات الثابتة، والمبلغ الشهري ينحسب تلقائياً.</div></div>
     ${fld('الأيقونة', inp('fdIcon', f.icon, 'style="text-align:center;font-size:22px"'))}
-    ${fld('الحساب اللي فيه فلوسه', sel('fdAcc', accOpts('— غير محدد —'), f.accountId))}
+    ${fld('الحساب اللي يتحول له مبلغه وقت توزيع الراتب', sel('fdAcc', accOpts('— غير محدد —'), f.accountId))}
     <div class="btns"><button class="btn pri" data-act="saveFund" data-id="${f.id}">حفظ</button><button class="btn" data-act="editRec" data-id="${f.recurringId}">تعديل الالتزام</button></div>`;
   return `<div class="grid2">${fld('الأيقونة', inp('fdIcon', f.icon, 'style="text-align:center;font-size:22px"'))}${fld('المبلغ الشهري من الراتب', numInp('fdMonthly', f.monthly))}</div>
     ${fld('اسم الصندوق', inp('fdName', f.name, 'placeholder="مثال: السفر، تصليح السيارة"'))}
     <div class="grid2">${fld('الهدف (اختياري)', numInp('fdTarget', f.target))}${fld('الموعد (اختياري)', `<input id="fdDead" type="date" value="${esc(f.deadline || '')}">`)}</div>
     <div class="hint" style="margin:-4px 0 10px">لو حددت هدف وموعد، التطبيق ينبهك إذا مبلغك الشهري ما يكفي توصل في الوقت.</div>
-    ${fld('الحساب اللي فيه فلوس الصندوق', sel('fdAcc', accOpts('— غير محدد —'), f.accountId), 'مثلاً حساب الادخار')}
+    ${fld('الحساب اللي يتحول له مبلغه وقت توزيع الراتب', sel('fdAcc', accOpts('— غير محدد —'), f.accountId), 'رصيد الصندوق ينحسب من مجموع حسابات الادخار كلها، فهذا بس لتحويلات التوزيع')}
     ${isNew ? fld('الرصيد الحالي للصندوق', numInp('fdInit', '')) : ''}
     <div class="btns"><button class="btn pri" data-act="saveFund" data-id="${f.id || ''}">حفظ</button>${isNew ? '' : `<button class="btn danger" data-act="delFund" data-id="${f.id}">حذف</button>`}</div>`;
 }
@@ -2220,7 +2243,7 @@ A.delFund = d => {
 let FUNDOP = 'in';
 A.fundMenu = d => {
   const f = fundById(d.id); if (!f) return;
-  const spent = fundSpentAll(), b = fundBalance(f, spent), acc = accById(f.accountId), st = fundStatus(f, b), pm = planMonthly(f, b);
+  const spent = fundSpentAll(), b = fundBalance(f, spent), st = fundStatus(f, b), pm = planMonthly(f, b);
   const log = [];
   for (const h of f.history || []) log.push({ date: h.date, amount: h.amount, label: h.note || (h.amount >= 0 ? 'إيداع' : 'سحب') });
   for (const t of S.txns) {
@@ -2230,14 +2253,14 @@ A.fundMenu = d => {
   log.sort((a, b) => b.date.localeCompare(a.date));
   const op = (k, l) => `<button class="chip ${FUNDOP === k ? 'on' : ''}" data-act="fundOp" data-id="${f.id}" data-k="${k}">${l}</button>`;
   let form = '';
-  if (FUNDOP === 'in' || FUNDOP === 'out') form = `${fld('المبلغ', numInp('fmAmt', ''))}${fld('ملاحظة (اختياري)', inp('fmNote', ''))}<button class="btn pri block" data-act="fundMove" data-id="${f.id}" data-s="${FUNDOP === 'in' ? 1 : -1}">${FUNDOP === 'in' ? 'إيداع في الصندوق' : 'سحب من الصندوق'}</button>`;
+  if (FUNDOP === 'in' || FUNDOP === 'out') form = `${FUNDOP === 'out' ? '<div class="alert warn"><span class="aic">⚠️</span><div>السحب اليدوي للحالات الخاصة بس. لو بتسجل مشترياتك "من صندوق ' + esc(f.name) + '"، لا تسحب يدوي هنا عشان ما ينخصم المبلغ مرتين. والتحويل بين حساباتك ما يحتاج سحب.</div></div>' : ''}${fld('المبلغ', numInp('fmAmt', ''))}${fld('ملاحظة (اختياري)', inp('fmNote', ''))}<button class="btn pri block" data-act="fundMove" data-id="${f.id}" data-s="${FUNDOP === 'in' ? 1 : -1}">${FUNDOP === 'in' ? 'إيداع في الصندوق' : 'سحب من الصندوق'}</button>`;
   if (FUNDOP === 'xfer') form = `<div class="grid2">${fld('المبلغ', numInp('fmAmt', ''))}${fld('إلى صندوق', sel('fmTo', S.funds.filter(x => x.id !== f.id).map(x => [x.id, x.icon + ' ' + x.name]), ''))}</div><button class="btn pri block" data-act="fundXfer" data-id="${f.id}">نقل المبلغ</button>`;
   let status = '';
   if (st && !st.done) status = st.ok ? `<div class="alert info"><span class="aic">✓</span><div>على المسار: ${money(pm)} شهرياً توصلك للهدف قبل ${fmtDate(f.deadline, true)}</div></div>`
     : `<div class="alert warn"><span class="aic">⏰</span><div><span class="ttl">${st.days >= 0 ? `متأخر — باقي ${st.days} يوم` : 'فات الموعد'}</span>باقي ${money(st.rem)}${st.days >= 0 ? `. تحتاج ${money(Math.ceil(st.need))} شهرياً${f.auto ? '' : ` بدل ${fmtNum(f.monthly || 0)}`}، أو انقل له من صندوق ثاني` : ''}.</div></div>`;
   openSheet(`${f.icon} ${f.name}`, `<div class="card flat"><div class="small muted">الرصيد</div><div style="font-size:28px;font-weight:800" class="${b < 0 ? 'neg' : ''}">${money(b)}</div>
       ${f.target ? progressBar(pct(b, f.target), st && !st.ok ? 'warn' : 'gold') + `<div class="tiny muted" style="margin-top:4px">${pct(b, f.target)}% من ${fmtNum(f.target)}${f.deadline ? ' · ' + fmtDate(f.deadline, true) : ''}</div>` : ''}
-      <div class="tiny muted" style="margin-top:6px">${pm ? `+${fmtNum(pm)} شهرياً${f.auto ? ' (تلقائي)' : ''}` : 'بدون مبلغ شهري'}${acc ? ' · ' + esc(acc.name) : ''}</div></div>
+      <div class="tiny muted" style="margin-top:6px">${pm ? `+${fmtNum(pm)} شهرياً${f.auto ? ' (تلقائي)' : ''}` : 'بدون مبلغ شهري'}</div></div>
     ${b < 0 ? '<div class="alert neg"><span class="aic">⚠️</span><div>الصندوق بالسالب: صرفت منه أكثر من رصيده. عوّضه بإيداع أو نقل من صندوق ثاني، وإلا ينقص من المبلغ غير المخصص.</div></div>' : ''}${status}
     ${(sch => sch.length ? `<div class="card flat" style="padding:12px"><div class="small" style="font-weight:800;margin-bottom:4px">🎉 مناسبات هذا الصندوق</div>${sch.map(x => `<div class="kv small" data-act="editEvent" data-id="${x.ev.id}" style="cursor:pointer"><span>${esc(x.ev.icon || '')} ${esc(x.ev.name)} · ${fmtDate(x.date)}</span><b>${fmtNum(x.amount)}</b></div>`).join('')}<div class="hint">تحتاج ${money(Math.ceil(eventNeed(f, b)))} شهرياً عشان تكفي كلها في وقتها${f.monthly ? ` (حاط ${fmtNum(f.monthly)} يدوي، ويُعتمد الأكبر)` : ''}</div></div>` : '')(eventSchedule(f))}
     <div class="chips" style="margin-bottom:12px">${op('in', '+ إيداع')}${op('out', '− سحب')}${op('xfer', '⇄ نقل لصندوق آخر')}</div>${form}
@@ -2258,10 +2281,9 @@ A.fundXfer = d => {
   (to.history = to.history || []).push({ date: today(), amount: amt, note: 'نقل من ' + f.name });
   save(); closeSheet(); render(); toast('تم النقل ✓');
 };
-A.allocFree = d => {
-  const a = accById(d.id), spent = fundSpentAll(), funds = S.funds.filter(f => f.accountId === a.id);
-  const free = round2(balances()[a.id] - funds.reduce((s, f) => s + fundBalance(f, spent), 0));
-  openSheet('توزيع الرصيد على الصناديق', `<p class="small" style="margin-top:0">عندك ${money(free)} في ${esc(a.name)} غير مخصصة لأي صندوق. اكتب كم تبي تحط في كل صندوق:</p>
+A.allocFree = () => {
+  const spent = fundSpentAll(), pool = fundPool(spent), funds = S.funds, free = pool.free;
+  openSheet('توزيع الرصيد على الصناديق', `<p class="small" style="margin-top:0">عندك ${money(free)} في حسابات الادخار غير مخصصة لأي صندوق. اكتب كم تبي تحط في كل صندوق:</p>
     ${funds.map(f => `<div class="planrow"><div class="ico sm">${f.icon}</div><div class="grow" style="font-weight:800">${esc(f.name)}<div class="tiny muted">الحالي ${money(fundBalance(f, spent))}</div></div><input inputmode="decimal" placeholder="0" data-alloc="${f.id}"></div>`).join('')}
     <div id="allocRemain" class="remain" style="margin-top:12px">المتبقي ${money(free)}</div>
     <button class="btn pri block" data-act="allocFreeDo" data-free="${free}">حفظ</button>`);
@@ -2652,7 +2674,7 @@ A.saveEvent = () => {
   if (!e.name) return toast('اكتب اسم المناسبة', 'err');
   if (e.repeat !== 'once') delete e.y;
   if (e.fundId === '__new') {
-    const sav = (S.accounts.find(a => a.type === 'savings' && !a.archived) || {}).id || '';
+    const sav = firstSaveAcc();
     const f = { id: uid(), name: e.name, icon: e.icon, kind: 'short', monthly: 0, target: 0, deadline: '', accountId: sav, history: [] };
     S.funds.push(f); e.fundId = f.id;
   }
@@ -2754,7 +2776,7 @@ const CH = {
   accType: () => {
     const id = $('[data-act=saveAccount]').dataset.id;
     const base = id ? { ...accById(id) } : { opening: 0, limit: 0 };
-    Object.assign(base, { type: val('aType'), name: val('aName'), last4: val('aLast4') });
+    Object.assign(base, { type: val('aType'), name: val('aName'), last4: val('aLast4'), role: roleOfType(val('aType')), fundId: val('aFund'), icon: val('aIcon') });
     const o = val('aOpen');
     $('#shBody').innerHTML = accountForm(base);
     if (!id) $('#aOpen').value = o;
@@ -3209,7 +3231,7 @@ A.imNext = () => {
 
 /* ========== شاشة المراجعة ومنع التكرار ========== */
 let RV = null;
-function defaultFundFor(catId) { const c = catById(catId); return c && c.fundId && fundById(c.fundId) ? c.fundId : ''; }
+function defaultFundFor(catId, accId) { const c = catById(catId); return c && c.fundId && fundById(c.fundId) ? c.fundId : accFund(accId); }
 const grpKey = it => (merchantKey(it.desc) || (it.desc || '—').toLowerCase()) + '|' + it.type;
 function startReview(items, mode, accountId, failed) {
   const used = new Set();
@@ -3234,7 +3256,7 @@ function startReview(items, mode, accountId, failed) {
     if (acc && acc.type === 'credit' && it.amount > 0 && /(payment|سداد|دفعة|تسديد|paid)/i.test(it.desc || '')) {
       const bank = S.accounts.find(a => a.type === 'bank' && !a.archived && a.id !== acc.id); if (bank) categoryId = 'acc:' + bank.id;
     }
-    return { ...it, type, key: fullKey, dup, include: !dup, known, categoryId, fundId: type === 'expense' ? defaultFundFor(categoryId) : '' };
+    return { ...it, type, key: fullKey, dup, include: !dup, known, categoryId, fundId: type === 'expense' ? defaultFundFor(categoryId, it.accountId) : '' };
   }) };
   openSheet('إضافة بالجملة', reviewHtml());
 }
@@ -3310,7 +3332,7 @@ function rvUpdateRemain(i) {
   r.className = 'remain ' + (Math.abs(diff) < 0.01 ? 'ok' : 'bad'); r.innerHTML = Math.abs(diff) < 0.01 ? '✓ موزع بالكامل' : (diff > 0 ? 'باقي ' : 'زايد ') + money(Math.abs(diff));
 }
 CH.rvInc = (v, el) => { RV.items[+el.dataset.i].include = el.checked; rvRerender(); };
-CH.rvgCat = (v, el) => { for (const it of RV.items) if (it.include && grpKey(it) === el.dataset.g) { it.categoryId = v; it.userCat = !v.startsWith('acc:'); it.fundId = it.type === 'expense' ? defaultFundFor(v) : ''; } rvRerender(); };
+CH.rvgCat = (v, el) => { for (const it of RV.items) if (it.include && grpKey(it) === el.dataset.g) { it.categoryId = v; it.userCat = !v.startsWith('acc:'); it.fundId = it.type === 'expense' ? defaultFundFor(v, it.accountId) : ''; } rvRerender(); };
 CH.rvgFund = (v, el) => { for (const it of RV.items) if (it.include && grpKey(it) === el.dataset.g) it.fundId = v; };
 A.rvKnown = () => { RV.groupsOpen = !RV.groupsOpen; rvRerender(); };
 A.rvStep = d => {
